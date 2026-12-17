@@ -191,5 +191,19 @@ export const useConversation = (chatId: string) => {
 	}, [socket, chatId]);
 	useEffect(() => () => clearTimeout(stopTimer.current), [chatId]);
 
-	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping };
+	const jumpToMessage = useCallback(
+		async (messageId: string) => {
+			if (!messageId) return false;
+			if (messagesRef.current.some((m) => m._id === messageId)) return true;
+			const { data } = await api.get<{ messages: Message[] }>(`/messages/${chatId}/context`, {
+				params: { messageId, limit: 50 },
+			});
+			setMessages((prev) => mergeMessages(prev, data.messages));
+			reportRead(data.messages);
+			return true;
+		},
+		[chatId, reportRead]
+	);
+
+	return { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, jumpToMessage };
 };

@@ -1,22 +1,22 @@
-import { Check, CheckCheck, Clock, LoaderCircle } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ChevronDown, ChevronUp, LoaderCircle, Search, X } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { MdArrowBack, MdAttachFile, MdDelete, MdFileCopy, MdImage, MdMic, MdPause, MdSend, MdVideocam } from 'react-icons/md';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { Button } from '~/components/ui/button';
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '~/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '~/components/ui/dropdown-menu';
+import { Input } from '~/components/ui/input';
 import { Skeleton } from '~/components/ui/skeleton';
 import { ChatComposer, composerActionClass, composerIconClass } from '~/components/chat-composer';
-import LinkifiedText from '~/components/LinkifiedText';
+import { MessageBubble } from '~/components/MessageBubble';
 import RenderAttachment from '~/components/RenderAttachment';
 import { useAuth } from '~/context/AuthContext';
 import { useSocket } from '~/context/SocketContext';
+import { useChatSearch } from '~/hooks/useChatSearch';
 import { useConversation } from '~/hooks/useConversation';
 import { fileUrl } from '~/lib/api';
 import type { ChatSummary } from '~/types';
-import { fileFormat } from '~/utils/files';
-import { formatClock } from '~/utils/format';
 
 const MAX_STAGED = 5;
 const personPic = '/assets/person.jpg';
@@ -26,9 +26,14 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const navigate = useNavigate();
 	const { user } = useAuth();
 	const { onlineUsers } = useSocket();
-	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping } = useConversation(chat._id);
+	const { messages, uploads, loading, error, partnerTyping, send, sendFiles, retry, notifyTyping, jumpToMessage } = useConversation(chat._id);
+	const search = useChatSearch(chat._id);
 	const bottomRef = useRef<HTMLDivElement>(null);
 	const stickToBottom = useRef(true);
+	const prevLastIdRef = useRef<string | undefined>(undefined);
+	const messageRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+	const pendingScrollIdRef = useRef<string | null>(null);
+	const searchInputRef = useRef<HTMLInputElement>(null);
 	const messageInputRef = useRef<HTMLTextAreaElement>(null);
 	const imageRef = useRef<HTMLInputElement>(null);
 	const fileRef = useRef<HTMLInputElement>(null);
@@ -37,13 +42,47 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	const partner = chat.partner;
 	const online = !!partner && (onlineUsers.has(partner._id) || !!partner.online);
 
-	// Follow new messages, unless the reader scrolled up (their own messages always scroll down)
+	const registerMessageRef = useCallback((id: string, el: HTMLDivElement | null) => {
+		if (el) messageRefs.current.set(id, el);
+		else messageRefs.current.delete(id);
+	}, []);
+
+	// Follow new messages, unless the reader scrolled up (their own newly appended messages always scroll down)
 	useLayoutEffect(() => {
 		const el = bottomRef.current;
 		if (!el) return;
 		const last = messages[messages.length - 1];
-		if (stickToBottom.current || last?.sender === user?._id) el.scrollTop = el.scrollHeight;
+		const isNewTailMessage = !!last && last._id !== prevLastIdRef.current;
+		prevLastIdRef.current = last?._id;
+		if (stickToBottom.current || (isNewTailMessage && last?.sender === user?._id)) {
+			el.scrollTop = el.scrollHeight;
+		}
 	}, [messages, uploads, partnerTyping, loading, user?._id]);
+
+	useEffect(() => {
+		if (search.isOpen) searchInputRef.current?.focus();
+	}, [search.isOpen]);
+
+	// When the active search match changes, load its surrounding context if needed, then scroll to it
+	useEffect(() => {
+		const targetId = search.activeMatch?._id;
+		if (!targetId) return;
+		stickToBottom.current = false;
+		pendingScrollIdRef.current = targetId;
+		jumpToMessage(targetId).catch(() => {
+			if (pendingScrollIdRef.current === targetId) pendingScrollIdRef.current = null;
+			toast.error('Could not load matched message');
+		});
+	}, [search.activeMatch?._id, jumpToMessage]);
+
+	useEffect(() => {
+		const targetId = pendingScrollIdRef.current;
+		if (!targetId) return;
+		const el = messageRefs.current.get(targetId);
+		if (!el) return;
+		pendingScrollIdRef.current = null;
+		el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+	}, [messages, search.activeMatch?._id]);
 
 	// ---- Voice notes ----
 	// Recorded in the browser's own format (WebM in Chrome, MP4 in Safari) and named so, so it plays everywhere.
@@ -218,26 +257,109 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 	return (
 		<div className='flex h-[100dvh] min-h-0 w-full flex-col overflow-hidden bg-gray-50 md:h-full'>
 			{/* Header */}
-			<div className='sticky top-0 z-20 flex flex-shrink-0 items-center justify-between border-b bg-white px-4 py-3 shadow-sm'>
-				<div className='flex min-w-0 flex-1 items-center gap-3'>
-					<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
-						<MdArrowBack size={24} />
-					</Button>
-					<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
-						<img
-							className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
-							src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
-							onError={(e) => {
-								e.currentTarget.src = personPic;
-							}}
-							alt='profile'
-						/>
-						<div className='flex min-w-0 flex-1 flex-col'>
-							<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
-							<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+			<div className='sticky top-0 z-20 flex-shrink-0 border-b bg-white shadow-sm'>
+				<div className='flex items-center justify-between px-4 py-3'>
+					<div className='flex min-w-0 flex-1 items-center gap-3'>
+						<Button variant='ghost' size='icon' className='-ml-2 text-gray-600 md:hidden' aria-label='Back to chats' onClick={() => navigate('/chats')}>
+							<MdArrowBack size={24} />
+						</Button>
+						<div className='flex min-w-0 flex-1 items-center gap-3 text-left'>
+							<img
+								className='h-10 w-10 flex-shrink-0 rounded-full object-cover'
+								src={partner?.avatarUrl ? fileUrl(partner.avatarUrl) : personPic}
+								onError={(e) => {
+									e.currentTarget.src = personPic;
+								}}
+								alt='profile'
+							/>
+							<div className='flex min-w-0 flex-1 flex-col'>
+								<span className='truncate font-semibold text-gray-900'>{partner?.name || 'Deleted user'}</span>
+								<span className='h-4 text-xs text-gray-500'>{partnerTyping ? <span className='font-medium text-green-600'>typing…</span> : online ? 'Online' : ''}</span>
+							</div>
 						</div>
 					</div>
+					<Button
+						type='button'
+						variant='ghost'
+						size='icon'
+						aria-label={search.isOpen ? 'Close search' : 'Search in chat'}
+						title={search.isOpen ? 'Close search' : 'Search in chat'}
+						className='text-gray-600 hover:text-purple-700'
+						onClick={() => (search.isOpen ? search.close() : search.open())}
+					>
+						<Search className='h-5 w-5' />
+					</Button>
 				</div>
+				{search.isOpen && (
+					<div className='flex items-center gap-2 border-t border-gray-100 bg-gray-50/80 px-4 py-2'>
+						<div className='relative flex-1'>
+							<Input
+								ref={searchInputRef}
+								value={search.query}
+								onChange={(e) => search.setQuery(e.target.value)}
+								onKeyDown={(e) => {
+									if (e.key === 'Escape') {
+										e.preventDefault();
+										search.close();
+									} else if (e.key === 'Enter' && e.shiftKey) {
+										e.preventDefault();
+										search.prevMatch();
+									} else if (e.key === 'Enter') {
+										e.preventDefault();
+										void search.nextMatch();
+									}
+								}}
+								placeholder='Search messages…'
+								aria-label='Search messages'
+								className='h-8 bg-white pr-20 text-sm'
+							/>
+							{search.debouncedQuery && (
+								<span className='pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 text-xs tabular-nums text-gray-500'>
+									{search.searching && search.total === 0
+										? '…'
+										: search.total > 0
+											? `${search.activeIndex + 1} of ${search.total}`
+											: '0 of 0'}
+								</span>
+							)}
+						</div>
+						<Button
+							type='button'
+							variant='ghost'
+							size='icon'
+							className='h-8 w-8 text-gray-600'
+							aria-label='Previous match'
+							title='Older match (Enter)'
+							disabled={search.total === 0}
+							onClick={() => void search.nextMatch()}
+						>
+							<ChevronUp className='h-4 w-4' />
+						</Button>
+						<Button
+							type='button'
+							variant='ghost'
+							size='icon'
+							className='h-8 w-8 text-gray-600'
+							aria-label='Next match'
+							title='Newer match (Shift+Enter)'
+							disabled={search.total === 0}
+							onClick={() => search.prevMatch()}
+						>
+							<ChevronDown className='h-4 w-4' />
+						</Button>
+						<Button
+							type='button'
+							variant='ghost'
+							size='icon'
+							className='h-8 w-8 text-gray-600'
+							aria-label='Close search'
+							title='Close search (Esc)'
+							onClick={() => search.close()}
+						>
+							<X className='h-4 w-4' />
+						</Button>
+					</div>
+				)}
 			</div>
 
 			<div
@@ -280,52 +402,17 @@ export const ConversationView = ({ chat }: { chat: ChatSummary }) => {
 							const isUserMessage = msg.sender === user?._id;
 							const prevMsg = msgIndex > 0 ? list[msgIndex - 1] : null;
 							const continuesGroup = !!prevMsg && (prevMsg.sender === user?._id) === isUserMessage;
-							const showTail = !continuesGroup;
 							return (
-								<div className={`flex ${isUserMessage ? 'justify-end' : 'justify-start'} ${continuesGroup ? '!mt-1' : ''}`} key={msg._id}>
-									<div
-										className={`relative max-w-[85%] rounded-xl border px-4 py-3 shadow-sm lg:max-w-2xl ${
-											isUserMessage ? 'border-[#FFE1FE] bg-[#FFE1FE] text-black' : 'border-gray-200 bg-white text-gray-900'
-										} ${showTail ? (isUserMessage ? 'rounded-tr-none' : 'rounded-tl-none') : ''}`}
-									>
-										{/* Pointed tail at the top corner on the sender's side: 8 px stick out into the list's padding and 2 px lie over the bubble's border */}
-										{showTail &&
-											(isUserMessage ? (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, right: -9 }}>
-													<path d='M0 0 H10 L2 12 H0 Z' fill='#FFE1FE' />
-												</svg>
-											) : (
-												<svg aria-hidden width='10' height='12' viewBox='0 0 10 12' className='pointer-events-none absolute' style={{ top: -1, left: -9 }}>
-													<path d='M10 0 H0 L8 12 H10 Z' fill='#FFFFFF' />
-													{/* the bubble's grey border, continued around the tail */}
-													<path d='M10 0.5 H0.9 L8.5 12' fill='none' stroke='#E5E7EB' strokeWidth='1' />
-												</svg>
-											))}
-										{msg.attachments?.map((attachment, index) => (
-											<div className='mb-2 max-w-[100%]' key={index}>
-												<RenderAttachment file={fileFormat(attachment.url, attachment.kind)} url={fileUrl(attachment.url)} name={attachment.name} />
-											</div>
-										))}
-										{/* A very long word (or link) breaks inside the bubble instead of running out of it */}
-										{msg.content && <LinkifiedText className='whitespace-pre-wrap text-sm leading-relaxed [overflow-wrap:anywhere] sm:text-base' text={msg.content.trim()} />}
-										<p className={`mt-1 flex items-center justify-end gap-1 text-right text-[10px] ${isUserMessage ? 'text-black/60' : 'text-gray-400'}`}>
-											<span>{formatClock(msg.createdAt)}</span>
-											{isUserMessage && (
-												<span>
-													{msg.status === 'sending' && <Clock className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'failed' && (
-														<button type='button' onClick={() => retry(msg._id)} className='font-medium text-red-600 underline'>
-															Not sent, tap to retry
-														</button>
-													)}
-													{(!msg.status || msg.status === 'sent') && <Check className='inline h-3 w-3 text-gray-500' />}
-													{msg.status === 'delivered' && <CheckCheck className='inline h-3.5 w-3.5 text-gray-500' />}
-													{msg.status === 'read' && <CheckCheck className='inline h-3.5 w-3.5 text-sky-500' />}
-												</span>
-											)}
-										</p>
-									</div>
-								</div>
+								<MessageBubble
+									key={msg._id}
+									msg={msg}
+									isUserMessage={isUserMessage}
+									continuesGroup={continuesGroup}
+									highlightQuery={search.isOpen ? search.debouncedQuery : undefined}
+									isActiveMatch={search.isOpen && search.activeMatch?._id === msg._id}
+									onRetry={retry}
+									registerRef={registerMessageRef}
+								/>
 							);
 						})}
 						{uploads.map((u) => (

@@ -17,6 +17,16 @@ const requireChatFor = async (chatId, userId) => {
 	return chat;
 };
 
+const requireChatParticipant = async (chatId, userId) => {
+	if (!isId(chatId)) throw new HttpError(400, 'Invalid chat id');
+	const chat = await Chat.findById(chatId);
+	if (!chat) throw new HttpError(404, 'Chat not found');
+	if (!chat.participants.some((p) => String(p) === String(userId))) {
+		throw new HttpError(403, 'Forbidden');
+	}
+	return chat;
+};
+
 const otherParticipant = (chat, userId) => chat.participants.find((p) => String(p) !== String(userId));
 
-module.exports = { isId, findChatFor, requireChatFor, otherParticipant };
+module.exports = { isId, findChatFor, requireChatFor, requireChatParticipant, otherParticipant };
